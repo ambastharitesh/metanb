@@ -1,0 +1,15 @@
+# Secrets
+**/.env
+*.pem
+
+# Python
+**/.venv/
+**/__pycache__/
+*.pyc
+
+# Node / frontend
+**/node_modules/
+**/dist/
+
+# OS
+.DS_Store

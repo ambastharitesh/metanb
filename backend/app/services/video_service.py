@@ -1,0 +1,183 @@
+"""Structured (non-LLM) access to v_metavideos via the read-only analytics engine.
+
+All SQL here is built by us from validated column allowlists and bound parameters,
+so it is safe regardless of the SQL guard used on the LLM path.
+"""
+from fastapi import HTTPException, status
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.core.constants import (
+    ALLOWED_COLUMNS,
+    CATEGORICAL_COLUMNS,
+    LIST_COLUMNS,
+    TIME_BUCKETS,
+)
+from app.core.sql_guard import ALLOWED_RELATION
+from app.schemas.query import AggregateRequest, QueryRequest
+
+
+def _check_column(col: str) -> str:
+    if col not in ALLOWED_COLUMNS:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown column: {col}")
+    return col
+
+
+def _where_clause(filter_spec: dict, params: dict) -> str:
+    spec = filter_spec or {}
+    where = []
+
+    date_range = spec.get("date_range") or {}
+    if date_range.get("from"):
+        where.append("date_added >= :date_from")
+        params["date_from"] = date_range["from"]
+    if date_range.get("to"):
+        where.append("date_added < DATE_ADD(:date_to, INTERVAL 1 DAY)")
+        params["date_to"] = date_range["to"]
+
+    for i, (column, values) in enumerate((spec.get("filters") or {}).items()):
+        _check_column(column)
+        if not values:
+            continue
+        keys = []
+        for j, v in enumerate(values):
+            key = f"f_{i}_{j}"
+            params[key] = v
+            keys.append(f":{key}")
+        where.append(f"`{column}` IN ({', '.join(keys)})")
+
+    keyword = (spec.get("keyword") or "").strip()
+    if keyword:
+        where.append("MATCH(transcription) AGAINST (:kw IN NATURAL LANGUAGE MODE)")
+        params["kw"] = keyword
+
+    return " AND ".join(where) if where else "1=1"
+
+
+# fielding_name is near-unique per row, so it is not a useful filter facet and is
+# expensive to GROUP BY; exclude it from facets.
+FACET_COLUMNS = [c for c in CATEGORICAL_COLUMNS if c != "fielding_name"]
+
+# Simple in-memory TTL cache (facets change slowly).
+_FACET_CACHE: dict = {"data": None, "ts": 0.0}
+_FACET_TTL_SECONDS = 1800
+
+
+def get_facets(db: Session, columns: list[str] | None = None) -> dict:
+    import time
+
+    if columns is None and _FACET_CACHE["data"] is not None:
+        if time.time() - _FACET_CACHE["ts"] < _FACET_TTL_SECONDS:
+            return _FACET_CACHE["data"]
+
+    cols = columns or FACET_COLUMNS
+    facets = {}
+    for col in cols:
+        _check_column(col)
+        try:
+            rows = db.execute(
+                text(
+                    f"SELECT `{col}` AS value, COUNT(*) AS cnt "
+                    f"FROM {ALLOWED_RELATION} "
+                    f"WHERE `{col}` IS NOT NULL AND `{col}` <> '' "
+                    f"GROUP BY `{col}` ORDER BY cnt DESC LIMIT 200"
+                )
+            ).all()
+            facets[col] = [{"value": r.value, "count": r.cnt} for r in rows]
+        except Exception:
+            # Skip a column that is too slow (e.g. no index) rather than failing all.
+            db.rollback()
+            facets[col] = []
+
+    if columns is None:
+        _FACET_CACHE["data"] = facets
+        _FACET_CACHE["ts"] = time.time()
+    return facets
+
+
+def count_videos(db: Session, filter_spec: dict) -> int | None:
+    """Total rows matching the filter spec. Returns None if the query fails
+    (e.g. a keyword filter before the FULLTEXT index exists)."""
+    params: dict = {}
+    where = _where_clause(filter_spec, params)
+    try:
+        return db.execute(
+            text(f"SELECT COUNT(*) FROM {ALLOWED_RELATION} WHERE {where}"), params
+        ).scalar_one()
+    except Exception:
+        db.rollback()
+        return None
+
+
+def query_videos(db: Session, req: QueryRequest) -> dict:
+    params: dict = {}
+    where = _where_clause(req.filter_spec.model_dump(by_alias=True), params)
+
+    order_col = _check_column(req.order_by)
+    order_dir = "ASC" if req.order_dir.lower() == "asc" else "DESC"
+    limit = max(1, min(req.limit, 200))
+    offset = max(0, req.offset)
+
+    cols = ", ".join(f"`{c}`" for c in LIST_COLUMNS)
+    total = db.execute(
+        text(f"SELECT COUNT(*) FROM {ALLOWED_RELATION} WHERE {where}"), params
+    ).scalar_one()
+
+    rows = db.execute(
+        text(
+            f"SELECT {cols} FROM {ALLOWED_RELATION} WHERE {where} "
+            f"ORDER BY `{order_col}` {order_dir} LIMIT :limit OFFSET :offset"
+        ),
+        {**params, "limit": limit, "offset": offset},
+    ).mappings().all()
+
+    return {
+        "items": [dict(r) for r in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+def aggregate(db: Session, req: AggregateRequest) -> dict:
+    if not req.group_by and not req.time_bucket:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Provide group_by or time_bucket.")
+
+    params: dict = {}
+    where = _where_clause(req.filter_spec.model_dump(by_alias=True), params)
+
+    select_parts: list[str] = []
+    group_parts: list[str] = []
+    dimensions: list[str] = []
+
+    if req.time_bucket:
+        if req.time_bucket not in TIME_BUCKETS:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid time_bucket.")
+        fmt = TIME_BUCKETS[req.time_bucket]
+        select_parts.append(f"DATE_FORMAT(date_added, '{fmt}') AS bucket")
+        group_parts.append("bucket")
+        dimensions.append("bucket")
+
+    for col in req.group_by:
+        _check_column(col)
+        select_parts.append(f"`{col}` AS `{col}`")
+        group_parts.append(f"`{col}`")
+        dimensions.append(col)
+
+    select_parts.append("COUNT(*) AS count")
+    limit = max(1, min(req.limit, 500))
+
+    sql = (
+        f"SELECT {', '.join(select_parts)} FROM {ALLOWED_RELATION} "
+        f"WHERE {where} GROUP BY {', '.join(group_parts)} "
+        f"ORDER BY count DESC LIMIT :limit"
+    )
+    rows = db.execute(text(sql), {**params, "limit": limit}).mappings().all()
+    data = [dict(r) for r in rows]
+
+    if req.metric == "percent":
+        total = sum(r["count"] for r in data) or 1
+        for r in data:
+            r["percent"] = round(r["count"] * 100.0 / total, 2)
+
+    return {"dimensions": dimensions, "metric": req.metric, "data": data}
