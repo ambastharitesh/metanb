@@ -58,20 +58,22 @@ def _where_clause(filter_spec: dict, params: dict) -> str:
 # expensive to GROUP BY; exclude it from facets.
 FACET_COLUMNS = [c for c in CATEGORICAL_COLUMNS if c != "fielding_name"]
 
-# Simple in-memory TTL cache (facets change slowly).
+# Three-tier facet cache (facets change slowly):
+#   1. process memory (fastest),
+#   2. app_facet_cache DB row (survives restarts -> instant first New-chat dialog),
+#   3. cold GROUP BY compute (~15s) only when nothing is cached anywhere.
+# A stale snapshot is served immediately while a background refresh runs, so the
+# user never waits on a recompute after the first ever build.
+import threading
+import time as _time
+
 _FACET_CACHE: dict = {"data": None, "ts": 0.0}
-_FACET_TTL_SECONDS = 1800
+_FACET_TTL_SECONDS = 6 * 3600
+_FACET_REFRESHING = {"on": False}
 
 
-def get_facets(db: Session, columns: list[str] | None = None) -> dict:
-    import time
-
-    if columns is None and _FACET_CACHE["data"] is not None:
-        if time.time() - _FACET_CACHE["ts"] < _FACET_TTL_SECONDS:
-            return _FACET_CACHE["data"]
-
-    cols = columns or FACET_COLUMNS
-    facets = {}
+def _compute_facets(db: Session, cols: list[str]) -> dict:
+    facets: dict = {}
     for col in cols:
         _check_column(col)
         try:
@@ -88,10 +90,100 @@ def get_facets(db: Session, columns: list[str] | None = None) -> dict:
             # Skip a column that is too slow (e.g. no index) rather than failing all.
             db.rollback()
             facets[col] = []
+    return facets
 
-    if columns is None:
-        _FACET_CACHE["data"] = facets
-        _FACET_CACHE["ts"] = time.time()
+
+def _load_persisted() -> tuple[dict, float] | None:
+    """Return (facets, updated_at_epoch) from app_facet_cache, or None."""
+    from app.core.database import AppSession
+    from app.models import FacetCache
+
+    app_db = AppSession()
+    try:
+        row = app_db.get(FacetCache, 1)
+        if row is None or not row.data:
+            return None
+        ts = row.updated_at.timestamp() if row.updated_at else 0.0
+        return row.data, ts
+    except Exception:  # noqa: BLE001 - persistence is best-effort
+        return None
+    finally:
+        app_db.close()
+
+
+def _save_persisted(facets: dict) -> None:
+    from datetime import datetime
+
+    from app.core.database import AppSession
+    from app.models import FacetCache
+
+    app_db = AppSession()
+    try:
+        row = app_db.get(FacetCache, 1)
+        if row is None:
+            app_db.add(FacetCache(id=1, data=facets, updated_at=datetime.utcnow()))
+        else:
+            row.data = facets
+            row.updated_at = datetime.utcnow()
+        app_db.commit()
+    except Exception:  # noqa: BLE001
+        app_db.rollback()
+    finally:
+        app_db.close()
+
+
+def _refresh_facets_async() -> None:
+    """Recompute the full facet index in the background and persist it."""
+    if _FACET_REFRESHING["on"]:
+        return
+    _FACET_REFRESHING["on"] = True
+
+    def run():
+        from app.core.database import AnalyticsSession
+
+        adb = AnalyticsSession()
+        try:
+            data = _compute_facets(adb, FACET_COLUMNS)
+            _FACET_CACHE["data"] = data
+            _FACET_CACHE["ts"] = _time.time()
+            _save_persisted(data)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            adb.close()
+            _FACET_REFRESHING["on"] = False
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def get_facets(db: Session, columns: list[str] | None = None) -> dict:
+    # Ad-hoc column subsets bypass the cache entirely.
+    if columns is not None:
+        return _compute_facets(db, columns)
+
+    now = _time.time()
+
+    # 1) In-memory: serve immediately; refresh in the background if stale.
+    if _FACET_CACHE["data"] is not None:
+        if now - _FACET_CACHE["ts"] >= _FACET_TTL_SECONDS:
+            _refresh_facets_async()
+        return _FACET_CACHE["data"]
+
+    # 2) Persisted snapshot: instant after a restart, even if slightly stale.
+    snap = _load_persisted()
+    if snap is not None:
+        data, updated_ts = snap
+        _FACET_CACHE["data"] = data
+        _FACET_CACHE["ts"] = updated_ts
+        if now - updated_ts >= _FACET_TTL_SECONDS:
+            _refresh_facets_async()
+        return data
+
+    # 3) Nothing cached anywhere (first ever build): compute synchronously + persist.
+    facets = _compute_facets(db, FACET_COLUMNS)
+    _FACET_CACHE["data"] = facets
+    _FACET_CACHE["ts"] = now
+    _save_persisted(facets)
     return facets
 
 

@@ -13,10 +13,12 @@ Run from the backend/ dir with the venv + .env present:
 """
 import argparse
 import sys
+import time
 from datetime import datetime
 
 from qdrant_client import models as qm
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.exc import OperationalError
 
 # Allow running as a module from backend/.
 sys.path.insert(0, ".")
@@ -28,11 +30,42 @@ from app.core.database import Base, app_engine
 from app.core.vector_store import point_id
 from app.models.embed_status import EmbedStatus  # noqa: F401 (registers table)
 
+
+@event.listens_for(app_engine, "connect")
+def _script_session_setup(dbapi_conn, _record):
+    """Backfill-only session tuning (this process, not the API).
+
+    Short wait_timeout means that if a VPN blip abandons a session mid-write, the
+    server reaps it (and releases its row locks) within ~60s, so our retry can
+    then succeed instead of deadlocking against our own orphaned transaction.
+    A short lock-wait makes contention fail fast so the retry loop cycles quickly."""
+    with dbapi_conn.cursor() as cur:
+        cur.execute("SET SESSION wait_timeout=60")
+        cur.execute("SET SESSION innodb_lock_wait_timeout=8")
+
 CHUNK_SIZE = 1800       # chars (~450 tokens)
 CHUNK_OVERLAP = 250
 EMBED_BATCH = 128       # chunks per Voyage embed call (overridable via --embed-batch)
-VIDEO_BATCH = 200       # videos processed before committing progress
+VIDEO_BATCH = 100       # videos processed before committing progress
 MAX_CHUNKS = vector_store.CHUNKS_PER_VIDEO - 1
+
+
+def _with_db_retry(fn, *, attempts: int = 10):
+    """Run a DB operation, reconnecting on transient drops (2013/2006) and lock
+    waits (1205) common over VPN. Disposes stale pooled connections between
+    attempts. Total backoff (~180s) outlasts the 60s session reap so an orphaned
+    lock from a dropped write clears before we give up."""
+    delay = 3.0
+    for i in range(attempts):
+        try:
+            return fn()
+        except OperationalError as e:
+            app_engine.dispose()
+            if i == attempts - 1:
+                raise
+            print(f"  DB retry ({str(e.orig)[:60]}); waiting {delay:.0f}s...", flush=True)
+            time.sleep(delay)
+            delay = min(delay * 1.6, 30)
 
 PAYLOAD_COLS = CATEGORICAL_COLUMNS + ["video_path"]
 
@@ -59,37 +92,70 @@ def done_video_ids() -> set[int]:
     return {r[0] for r in rows}
 
 
+DB_PAGE = 500  # rows fetched per short-lived query (keyset pagination)
+
+
 def fetch_videos(date_from: str | None, date_to: str | None, limit: int | None):
+    """Yield videos using keyset pagination on video_id.
+
+    Each page is a short, self-contained query on its own connection, so the DB
+    connection is never held open across the slow embedding/upsert work (which
+    previously caused 'Lost connection to MySQL server' on long runs)."""
     cols = ", ".join(f"`{c}`" for c in PAYLOAD_COLS)
-    where = ["transcription IS NOT NULL", "TRIM(transcription) <> ''"]
+    base_where = ["transcription IS NOT NULL", "TRIM(transcription) <> ''"]
     params: dict = {}
     if date_from:
-        where.append("date_added >= :df")
+        base_where.append("date_added >= :df")
         params["df"] = date_from
     if date_to:
-        where.append("date_added < DATE_ADD(:dt, INTERVAL 1 DAY)")
+        base_where.append("date_added < DATE_ADD(:dt, INTERVAL 1 DAY)")
         params["dt"] = date_to
-    sql = (
-        f"SELECT video_id, date_added, transcription, {cols} "
-        f"FROM v_metavideos WHERE {' AND '.join(where)} ORDER BY video_id"
-    )
-    if limit:
-        sql += f" LIMIT {int(limit)}"
-    with app_engine.connect().execution_options(stream_results=True) as conn:
-        for row in conn.execute(text(sql), params).mappings():
-            yield dict(row)
+
+    last_id = 0
+    yielded = 0
+    while True:
+        where = base_where + ["video_id > :last_id"]
+        sql = (
+            f"SELECT video_id, date_added, transcription, {cols} "
+            f"FROM v_metavideos WHERE {' AND '.join(where)} "
+            f"ORDER BY video_id LIMIT {DB_PAGE}"
+        )
+
+        def _fetch(_sql=sql, _last=last_id):
+            with app_engine.connect() as conn:
+                return [dict(r) for r in conn.execute(text(_sql), dict(params, last_id=_last)).mappings()]
+
+        rows = _with_db_retry(_fetch)
+        if not rows:
+            return
+        for row in rows:
+            yield row
+            yielded += 1
+            if limit and yielded >= limit:
+                return
+        last_id = rows[-1]["video_id"]
+        if len(rows) < DB_PAGE:
+            return
 
 
 def mark_done(rows: list[dict]):
-    with app_engine.begin() as conn:
-        for r in rows:
+    # One executemany REPLACE (single round-trip) instead of N per-row statements.
+    payload = [
+        {"vid": r["video_id"], "model": settings.VOYAGE_EMBED_MODEL, "n": r["n_chunks"]}
+        for r in rows
+    ]
+
+    def _do():
+        with app_engine.begin() as conn:
             conn.execute(
                 text(
                     "REPLACE INTO app_embed_status (video_id, model, n_chunks, embedded_at) "
                     "VALUES (:vid, :model, :n, NOW())"
                 ),
-                {"vid": r["video_id"], "model": settings.VOYAGE_EMBED_MODEL, "n": r["n_chunks"]},
+                payload,
             )
+
+    _with_db_retry(_do)
 
 
 def process_batch(videos: list[dict]) -> int:

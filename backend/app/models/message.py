@@ -23,6 +23,15 @@ class Message(Base):
     role: Mapped[MessageRole] = mapped_column(Enum(MessageRole), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
+    # Challenge & Defend: distinguishes normal turns from a dispute thread.
+    #   kind: None/"answer" (normal answer), "critique" (user objection),
+    #         "defense" (grounded rebuttal), "correction" (conceded + fixed answer).
+    #   parent_id: the original answer message a dispute turn hangs off of.
+    kind: Mapped[str | None] = mapped_column(Text, nullable=True)
+    parent_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The answer-cache key this answer was stored under, so a dispute can invalidate it.
+    cache_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     # Reproducibility/audit fields (assistant messages).
     generated_sql: Mapped[str | None] = mapped_column(Text, nullable=True)
     result_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)

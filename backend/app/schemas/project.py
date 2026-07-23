@@ -15,6 +15,10 @@ class ProjectUpdate(BaseModel):
     description: str | None = None
 
 
+class TagCreate(BaseModel):
+    label: str
+
+
 class MemberOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -33,8 +37,10 @@ class ProjectOut(BaseModel):
     owner_id: int
     created_at: datetime
     updated_at: datetime
+    archived_at: datetime | None = None
     role: ProjectRole | None = None
     chat_count: int | None = None
+    tags: list[str] = []
 
 
 class MemberAdd(BaseModel):

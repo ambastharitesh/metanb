@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import {
   Bar,
   BarChart,
@@ -11,6 +12,7 @@ import {
   YAxis,
 } from 'recharts';
 import type { ChartSpec, ResultSnapshot } from '../lib/types';
+import { useVideoViewer, ViewVideoButton } from './VideoViewer';
 
 const COLORS = ['#6f5f8f', '#3f8aa3', '#7c9a52', '#d39a55', '#b56b6a', '#9b96a6'];
 
@@ -104,6 +106,16 @@ export function ResultChart({
 export function ResultTable({ snapshot }: { snapshot: ResultSnapshot }) {
   const rows = snapshot.rows ?? [];
   const cols = snapshot.columns ?? (rows[0] ? Object.keys(rows[0]) : []);
+  const { request } = useVideoViewer();
+
+  // If the result carries a video_id column, offer to play each row's video.
+  const videoCol = cols.find((c) => c.toLowerCase() === 'video_id');
+  useEffect(() => {
+    if (!videoCol) return;
+    const ids = rows.map((r) => Number(r[videoCol])).filter((n) => Number.isFinite(n));
+    if (ids.length) request(ids);
+  }, [videoCol, rows, request]);
+
   if (!rows.length) return <div className="muted">No rows.</div>;
 
   const exportCsv = () => {
@@ -153,11 +165,20 @@ export function ResultTable({ snapshot }: { snapshot: ResultSnapshot }) {
           <tbody>
             {rows.slice(0, 500).map((r, i) => (
               <tr key={i} style={{ borderTop: '1px solid var(--border)' }}>
-                {cols.map((c) => (
-                  <td key={c} style={{ padding: '7px 12px', whiteSpace: 'nowrap' }}>
-                    {format(r[c])}
-                  </td>
-                ))}
+                {cols.map((c) =>
+                  c === videoCol && Number.isFinite(Number(r[c])) ? (
+                    <td key={c} style={{ padding: '7px 12px', whiteSpace: 'nowrap' }}>
+                      <span className="row" style={{ gap: 8, alignItems: 'center' }}>
+                        {format(r[c])}
+                        <ViewVideoButton id={Number(r[c])} />
+                      </span>
+                    </td>
+                  ) : (
+                    <td key={c} style={{ padding: '7px 12px', whiteSpace: 'nowrap' }}>
+                      {format(r[c])}
+                    </td>
+                  )
+                )}
               </tr>
             ))}
           </tbody>

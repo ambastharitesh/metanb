@@ -10,6 +10,7 @@ from app.schemas.project import (
     ProjectCreate,
     ProjectOut,
     ProjectUpdate,
+    TagCreate,
 )
 from app.services import project_service
 
@@ -17,8 +18,12 @@ router = APIRouter(prefix="/projects", tags=["projects"])
 
 
 @router.get("", response_model=list[ProjectOut])
-def list_projects(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return project_service.list_projects(db, user)
+def list_projects(
+    archived: bool = False,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return project_service.list_projects(db, user, archived=archived)
 
 
 @router.post("", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
@@ -43,6 +48,40 @@ def archive_project(
     project_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ):
     project_service.archive_project(db, project_id, user)
+
+
+@router.post("/{project_id}/restore", response_model=ProjectOut)
+def restore_project(
+    project_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)
+):
+    project_service.restore_project(db, project_id, user)
+    projects = project_service.list_projects(db, user)
+    match = next((p for p in projects if p["id"] == project_id), None)
+    if match is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Project not found.")
+    return match
+
+
+@router.post("/{project_id}/tags", response_model=list[str])
+def add_tag(
+    project_id: int,
+    data: TagCreate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return project_service.add_tag(db, project_id, user, data.label)
+
+
+@router.delete("/{project_id}/tags/{label}", response_model=list[str])
+def remove_tag(
+    project_id: int,
+    label: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return project_service.remove_tag(db, project_id, user, label)
 
 
 @router.get("/{project_id}/members", response_model=list[MemberOut])

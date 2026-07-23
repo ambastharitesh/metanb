@@ -20,5 +20,9 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, INDEX, ALTER, REFERENCES
 --    the LLM-generated SQL runs as, so it must never see app_* tables or base tables.
 CREATE USER IF NOT EXISTS 'analytics_ro'@'%' IDENTIFIED BY 'CHANGE_ME_ANALYTICS';
 GRANT SELECT ON `clair-meta-db`.`v_metavideos` TO 'analytics_ro'@'%';
+-- Curated attribute-extraction views (see 04_attribute_views.sql). Safe to expose:
+-- vetted columns only, never the raw app_* tables.
+GRANT SELECT ON `clair-meta-db`.`v_video_entities` TO 'analytics_ro'@'%';
+GRANT SELECT ON `clair-meta-db`.`v_video_extractions` TO 'analytics_ro'@'%';
 
 FLUSH PRIVILEGES;

@@ -6,7 +6,7 @@ export function Layout() {
   const navigate = useNavigate();
 
   return (
-    <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
+    <div className="app-shell" style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
       <aside
         style={{
           width: 232,
@@ -18,26 +18,9 @@ export function Layout() {
           gap: 4,
         }}
       >
-        <div
-          onClick={() => navigate('/')}
-          style={{ cursor: 'pointer', padding: '4px 8px 18px', display: 'flex', gap: 10, alignItems: 'center' }}
-        >
-          <div
-            style={{
-              width: 30,
-              height: 30,
-              borderRadius: 9,
-              background:
-                'linear-gradient(135deg, var(--pastel-lavender), var(--pastel-blue))',
-              display: 'grid',
-              placeItems: 'center',
-              fontWeight: 800,
-              color: 'var(--lavender-deep)',
-            }}
-          >
-            M
-          </div>
-          <div style={{ fontWeight: 700, fontSize: 15 }}>Meta Insights</div>
+        <div className="app-brand" onClick={() => navigate('/')}>
+          <img src="/nailbiter-logo.png" alt="Nailbiter" />
+          <span className="meta">META</span>
         </div>
 
         <NavItem to="/" label="Projects" icon="▦" end />
@@ -62,12 +45,40 @@ export function Layout() {
         </div>
       </aside>
 
-      <main style={{ flex: 1, overflow: 'auto' }}>
-        <Outlet />
+      <main className="app-main">
+        <div className="app-bubbles" aria-hidden="true">
+          {BUBBLES.map((b, i) => (
+            <span
+              key={i}
+              className={`bubble b${i % 4}`}
+              style={{
+                left: b.left,
+                ['--sz' as string]: b.size,
+                ['--dur' as string]: b.dur,
+                ['--delay' as string]: b.delay,
+                ['--drift' as string]: b.drift,
+                ['--bmax' as string]: b.bmax,
+              } as React.CSSProperties}
+            />
+          ))}
+        </div>
+        <div className="app-main-inner">
+          <Outlet />
+        </div>
       </main>
     </div>
   );
 }
+
+/** Static config for the ambient background bubbles (pure CSS animation). */
+const BUBBLES = [
+  { left: '8%', size: '150px', dur: '28s', delay: '0s', drift: '30px', bmax: '0.5' },
+  { left: '24%', size: '90px', dur: '22s', delay: '-6s', drift: '-24px', bmax: '0.45' },
+  { left: '46%', size: '190px', dur: '34s', delay: '-14s', drift: '20px', bmax: '0.4' },
+  { left: '63%', size: '110px', dur: '25s', delay: '-3s', drift: '-30px', bmax: '0.5' },
+  { left: '78%', size: '140px', dur: '30s', delay: '-18s', drift: '26px', bmax: '0.42' },
+  { left: '90%', size: '80px', dur: '20s', delay: '-9s', drift: '-18px', bmax: '0.5' },
+];
 
 function NavItem({
   to,

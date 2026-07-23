@@ -72,7 +72,10 @@ export function MultiSelect({
             zIndex: 20,
             top: 'calc(100% + 4px)',
             left: 0,
-            right: 0,
+            // Wider than the (often narrow) trigger cell so option text isn't cut off.
+            minWidth: 260,
+            maxWidth: 360,
+            width: 'max-content',
             background: 'var(--surface)',
             border: '1px solid var(--border-strong)',
             borderRadius: 'var(--radius-sm)',
@@ -112,18 +115,18 @@ export function MultiSelect({
                     display: 'flex',
                     alignItems: 'center',
                     gap: 8,
-                    padding: '6px 8px',
+                    padding: '5px 8px',
                     borderRadius: 6,
                     cursor: 'pointer',
                     background: on ? 'var(--primary-soft)' : 'transparent',
-                    fontSize: 13,
+                    fontSize: 12,
                   }}
                 >
-                  <input type="checkbox" checked={on} onChange={() => toggle(v)} />
-                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {v}
+                  <input type="checkbox" checked={on} onChange={() => toggle(v)} style={{ flexShrink: 0 }} />
+                  <span style={{ flex: 1, overflowWrap: 'anywhere' }}>{v}</span>
+                  <span className="faint" style={{ fontSize: 10.5, flexShrink: 0 }}>
+                    {o.count.toLocaleString()}
                   </span>
-                  <span className="faint" style={{ fontSize: 11.5 }}>{o.count.toLocaleString()}</span>
                 </label>
               );
             })}

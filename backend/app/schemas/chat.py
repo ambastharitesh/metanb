@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -39,7 +40,31 @@ class MessageOut(BaseModel):
     model_used: str | None = None
     error: str | None = None
     created_at: datetime
+    # Challenge & Defend metadata.
+    kind: str | None = None
+    parent_id: int | None = None
+    # Latest verdict recorded against this message (approved|reservation|disagree).
+    feedback_verdict: str | None = None
 
 
 class AskRequest(BaseModel):
     question: str
+    # Retrieval depth for qualitative questions (no effect on pure SQL answers).
+    mode: Literal["light", "medium", "deep"] = "medium"
+
+
+class FeedbackRequest(BaseModel):
+    """Record a user's verdict on an assistant message."""
+
+    verdict: Literal["approved", "reservation", "disagree"]
+    reasons: list[str] = []
+    note: str | None = None
+
+
+class ChallengeRequest(BaseModel):
+    """Dispute an assistant answer and stream a defense or a corrected answer."""
+
+    verdict: Literal["reservation", "disagree"] = "disagree"
+    reasons: list[str] = []
+    note: str | None = None
+    mode: Literal["light", "medium", "deep"] = "medium"

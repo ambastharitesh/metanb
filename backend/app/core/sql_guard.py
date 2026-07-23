@@ -17,6 +17,23 @@ import sqlparse
 ALLOWED_RELATION = "v_metavideos"
 FILTERED_CTE = "scoped_videos"
 
+# Structured-attribute views (2025 extraction). These are curated, PII-free views
+# the analytics user may read; queries against them are auto-scoped to the chat's
+# filtered videos via the scoped CTEs below (join on video_id).
+ENTITIES_RELATION = "v_video_entities"
+EXTRACTIONS_RELATION = "v_video_extractions"
+SCOPED_ENTITIES = "scoped_entities"
+SCOPED_EXTRACTIONS = "scoped_extractions"
+
+_ALLOWED_RELATIONS = {
+    ALLOWED_RELATION,
+    FILTERED_CTE,
+    ENTITIES_RELATION,
+    EXTRACTIONS_RELATION,
+    SCOPED_ENTITIES,
+    SCOPED_EXTRACTIONS,
+}
+
 _FORBIDDEN = re.compile(
     r"\b("
     r"insert|update|delete|drop|alter|create|truncate|replace|grant|revoke|"
@@ -61,12 +78,13 @@ def validate(sql: str) -> str:
     if ";" in cleaned:
         raise SQLGuardError("Multiple statements are not allowed.")
 
-    # Every relation referenced must be the allowed view or the injected CTE.
+    # Every relation referenced must be an allowed view or an injected scoped CTE.
     for match in _FROM_JOIN.finditer(cleaned):
         rel = match.group(1).lower()
-        if rel not in (ALLOWED_RELATION, FILTERED_CTE):
+        if rel not in _ALLOWED_RELATIONS:
+            allowed = f"{ALLOWED_RELATION}, {ENTITIES_RELATION}, {EXTRACTIONS_RELATION}"
             raise SQLGuardError(
-                f"Query may only reference '{ALLOWED_RELATION}', got '{rel}'."
+                f"Query may only reference {allowed}; got '{rel}'."
             )
 
     return cleaned
@@ -80,8 +98,15 @@ def _quote(value) -> str:
     return "'" + str(value).replace("\\", "\\\\").replace("'", "''") + "'"
 
 
-def build_scope_cte(filter_spec: dict | None) -> str:
-    """Build a CTE that pre-filters v_metavideos by the chat's locked filters."""
+def build_scope_cte(
+    filter_spec: dict | None,
+    *,
+    entities: bool = False,
+    extractions: bool = False,
+) -> str:
+    """Build the WITH clause that pre-filters v_metavideos by the chat's locked
+    filters. Optionally add scoped_entities / scoped_extractions CTEs (joined to
+    the filtered videos on video_id) so attribute queries stay inside scope."""
     where: list[str] = []
     spec = filter_spec or {}
 
@@ -104,7 +129,23 @@ def build_scope_cte(filter_spec: dict | None) -> str:
         where.append(f"MATCH(transcription) AGAINST ({_quote(keyword)} IN NATURAL LANGUAGE MODE)")
 
     clause = " AND ".join(where) if where else "1=1"
-    return f"WITH {FILTERED_CTE} AS (SELECT * FROM {ALLOWED_RELATION} WHERE {clause})"
+    ctes = [f"{FILTERED_CTE} AS (SELECT * FROM {ALLOWED_RELATION} WHERE {clause})"]
+    if entities or extractions:
+        # A lightweight id-only scope for the attribute joins. Avoids dragging the huge
+        # `transcription` column (from SELECT * in scoped_videos) into the join/materialize
+        # path. scoped_videos stays available but MySQL won't materialize it if unused.
+        ctes.append(f"scoped_ids AS (SELECT video_id FROM {ALLOWED_RELATION} WHERE {clause})")
+    if entities:
+        ctes.append(
+            f"{SCOPED_ENTITIES} AS (SELECT e.video_id, e.attr_type, e.value, e.role "
+            f"FROM {ENTITIES_RELATION} e JOIN scoped_ids s ON e.video_id = s.video_id)"
+        )
+    if extractions:
+        ctes.append(
+            f"{SCOPED_EXTRACTIONS} AS (SELECT x.* FROM {EXTRACTIONS_RELATION} x "
+            f"JOIN scoped_ids s ON x.video_id = s.video_id)"
+        )
+    return "WITH " + ", ".join(ctes)
 
 
 def wrap_with_scope(
@@ -114,11 +155,18 @@ def wrap_with_scope(
     MAX_EXECUTION_TIME hint + LIMIT."""
     cleaned = validate(sql)
 
-    # Point the generated query at the locked, pre-filtered CTE instead of the raw view.
+    # Detect attribute-view usage so we only add (and pay for) those CTEs when needed.
+    uses_entities = re.search(rf"\b{ENTITIES_RELATION}\b", cleaned, re.IGNORECASE) is not None
+    uses_extractions = re.search(rf"\b{EXTRACTIONS_RELATION}\b", cleaned, re.IGNORECASE) is not None
+
+    # Point the generated query at the locked, pre-filtered CTEs instead of the raw
+    # views. Attribute views map to their scoped variants so scope is always enforced.
+    rewritten = re.sub(rf"\b{ALLOWED_RELATION}\b", FILTERED_CTE, cleaned, flags=re.IGNORECASE)
+    rewritten = re.sub(rf"\b{ENTITIES_RELATION}\b", SCOPED_ENTITIES, rewritten, flags=re.IGNORECASE)
     rewritten = re.sub(
-        rf"\b{ALLOWED_RELATION}\b", FILTERED_CTE, cleaned, flags=re.IGNORECASE
+        rf"\b{EXTRACTIONS_RELATION}\b", SCOPED_EXTRACTIONS, rewritten, flags=re.IGNORECASE
     )
-    cte = build_scope_cte(filter_spec)
+    cte = build_scope_cte(filter_spec, entities=uses_entities, extractions=uses_extractions)
 
     # If the model already used WITH, merge by stripping its leading WITH keyword.
     if re.match(r"^\s*with\b", rewritten, re.IGNORECASE):

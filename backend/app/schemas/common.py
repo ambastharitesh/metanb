@@ -1,6 +1,6 @@
 from typing import Generic, TypeVar
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 T = TypeVar("T")
 
@@ -13,7 +13,10 @@ class Page(BaseModel, Generic[T]):
 
 
 class DateRange(BaseModel):
-    from_: str | None = None
+    # `from` is a Python keyword, so the field is `from_` with an explicit alias.
+    # Without the alias, an incoming {"from": ...} was dropped and every consumer
+    # (count, SQL scope CTE, qualitative filter) silently ignored the start date.
+    from_: str | None = Field(default=None, alias="from")
     to: str | None = None
 
     model_config = {"populate_by_name": True}

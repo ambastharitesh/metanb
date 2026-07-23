@@ -13,8 +13,10 @@ export interface Project {
   owner_id: number;
   created_at: string;
   updated_at: string;
+  archived_at: string | null;
   role: Role;
   chat_count: number;
+  tags: string[];
 }
 
 export interface Member {
@@ -67,7 +69,11 @@ export interface ResultSnapshot {
   columns?: string[];
   rows?: Record<string, any>[];
   sources?: Source[];
+  suggestions?: string[];
 }
+
+export type MessageKind = 'answer' | 'critique' | 'defense' | 'correction' | null;
+export type Verdict = 'approved' | 'reservation' | 'disagree';
 
 export interface Message {
   id: number;
@@ -79,9 +85,17 @@ export interface Message {
   chart_spec?: ChartSpec | null;
   error?: string | null;
   created_at: string;
+  kind?: MessageKind;
+  parent_id?: number | null;
+  feedback_verdict?: Verdict | null;
 }
 
 export interface FacetValue {
   value: string;
   count: number;
+}
+
+export interface VideoAvailability {
+  available: boolean;
+  url: string | null;
 }

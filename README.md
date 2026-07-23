@@ -62,11 +62,11 @@ python -m scripts.embed_transcripts --year 2026
 ```
 
 **Implemented and validated end-to-end.** The full 2026 backfill still needs to be run
-on EC2 once Voyage rate limits are lifted — see `HANDOVER.md` (§12–§14) for status and
+on EC2 once Voyage rate limits are lifted — see `HANDOVER.pdf` (§12–§14) for status and
 the exact runbook.
 
 ## Notes
 
 - Must run where the RDS instance is reachable (the target EC2 in-VPC, or via VPN locally).
-- See `HANDOVER.md` for a full technical handover: architecture, module map, status
+- See `HANDOVER.pdf` for a full technical handover: architecture, module map, status
   (done / in-progress / pending), known issues, and the backfill runbook.

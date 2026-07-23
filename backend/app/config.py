@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: str = ""
     ANTHROPIC_ROUTER_MODEL: str = "claude-haiku-4-5-20251001"
     ANTHROPIC_SYNTH_MODEL: str = "claude-sonnet-4-6"
+    # Used for "deep" retrieval mode; falls back to ANTHROPIC_SYNTH_MODEL if unset.
+    ANTHROPIC_DEEP_SYNTH_MODEL: str = "claude-opus-4-8"
 
     # Embeddings / vector search (Phase 2)
     VOYAGE_API_KEY: str = ""
@@ -44,6 +46,15 @@ class Settings(BaseSettings):
     QDRANT_COLLECTION: str = "metavideos_transcripts"
     EMBED_TOP_K: int = 50  # candidates fetched from the vector store
     RERANK_TOP_N: int = 12  # chunks kept after reranking
+
+    # Video playback (CloudFront transcoded output). The video_path from the
+    # metavideos table is appended to this base to form a playable URL. Availability
+    # is verified per video and cached (see app_video_availability).
+    CFT_VIDEO_BASE_URL: str = "https://output-cft.producttube.com/standard/"
+    VIDEO_CHECK_TIMEOUT_SECONDS: float = 8.0
+    VIDEO_CHECK_CONCURRENCY: int = 10
+    # Re-verify a previously-missing video after this many days (available ones stick).
+    VIDEO_MISS_RECHECK_DAYS: int = 14
 
     # Query guard
     MAX_RESULT_ROWS: int = 1000
@@ -63,6 +74,7 @@ class Settings(BaseSettings):
         return (
             f"mysql+pymysql://{quote_plus(user)}:{quote_plus(password)}"
             f"@{self.DB_HOST}:{self.DB_PORT}/{quote_plus(self.DB_NAME)}"
+            "?charset=utf8mb4"  # 4-byte safe: emojis/special chars store without corruption
         )
 
     @property

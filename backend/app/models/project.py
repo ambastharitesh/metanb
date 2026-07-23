@@ -37,6 +37,30 @@ class Project(Base):
     members: Mapped[list["ProjectMember"]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
     )
+    tags: Mapped[list["ProjectTag"]] = relationship(
+        back_populates="project", cascade="all, delete-orphan"
+    )
+
+
+class ProjectTag(Base):
+    """A free-form label attached to a project for grouping/filtering.
+
+    Labels are per-project rows; the display color is derived from the label
+    text on the client, so the same label looks consistent everywhere without
+    storing a color here. Unique per (project, label) to avoid duplicates.
+    """
+
+    __tablename__ = "app_project_tags"
+    __table_args__ = (UniqueConstraint("project_id", "label", name="uq_project_tag"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("app_projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    label: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+    project: Mapped["Project"] = relationship(back_populates="tags")
 
 
 class ProjectMember(Base):
